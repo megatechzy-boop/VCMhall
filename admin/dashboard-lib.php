@@ -89,6 +89,7 @@ function admin_convert_enquiry(PDO $db, int $enquiryId): int
         if (!$enquiry || !in_array($enquiry['status'], ['pending', 'in_discussion', 'quote_sent', 'follow_up'], true)) {
             throw new RuntimeException('Only an active enquiry can be converted.');
         }
+        if (empty($enquiry['event_date'])) throw new RuntimeException('Edit this enquiry and add the event date first.');
         $duplicate = $db->prepare("SELECT id FROM bookings WHERE enquiry_id = ? AND record_type = 'booking' AND status = 'confirmed' LIMIT 1");
         $duplicate->execute([$enquiryId]);
         if ($duplicate->fetchColumn()) throw new RuntimeException('This enquiry already has an active booking.');

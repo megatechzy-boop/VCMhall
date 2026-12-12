@@ -113,6 +113,9 @@ function wa_ensure_schema(PDO $db): void
             updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
             UNIQUE KEY wa_templates_name_lang (name(191), language)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+        // WhatsApp call back requests and Meta leads can arrive without an event date.
+        $dateColumn = $db->query("SHOW COLUMNS FROM bookings LIKE 'event_date'")->fetch(PDO::FETCH_ASSOC);
+        if ($dateColumn && $dateColumn['Null'] === 'NO') $db->exec('ALTER TABLE bookings MODIFY event_date DATE NULL');
     }
     $done = true;
 }
