@@ -2,6 +2,7 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/roles.php';
+require_once dirname(__DIR__) . '/server-patch/session-store.php';
 
 const ADMIN_HALLS = ['small', 'big'];
 
@@ -55,7 +56,9 @@ function admin_schema_ready(PDO $db): bool
     }
     $query = $db->query("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'bookings' AND COLUMN_NAME IN ('total_amount', 'internal_notes', 'follow_up_at', 'confirmed_at', 'hall')");
     $tables = $db->query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ('booking_payments', 'booking_activity')");
-    return (int) $query->fetchColumn() === 5 && (int) $tables->fetchColumn() === 2;
+    if ((int) $query->fetchColumn() !== 5 || (int) $tables->fetchColumn() !== 2) return false;
+    booking_sessions_ensure($db);
+    return true;
 }
 
 function admin_activity(PDO $db, int $bookingId, string $action, string $details = ''): void
@@ -90,14 +93,17 @@ function admin_convert_enquiry(PDO $db, int $enquiryId): int
             throw new RuntimeException('Only an active enquiry can be converted.');
         }
         if (empty($enquiry['event_date'])) throw new RuntimeException('Edit this enquiry and add the event date first.');
+        $session = booking_session_clean((string) $enquiry['hall'], (string) $enquiry['session']);
+        $conflict = booking_session_conflict(booking_free_sessions($db, (string) $enquiry['event_date'], (string) $enquiry['hall'], $enquiryId, $lock !== ''), (string) $enquiry['hall'], $session, (string) $enquiry['event_date']);
+        if ($conflict !== '') throw new RuntimeException($conflict);
         $duplicate = $db->prepare("SELECT id FROM bookings WHERE enquiry_id = ? AND record_type = 'booking' AND status = 'confirmed' LIMIT 1");
         $duplicate->execute([$enquiryId]);
         if ($duplicate->fetchColumn()) throw new RuntimeException('This enquiry already has an active booking.');
         $notesQuery = $db->prepare('SELECT note FROM enquiry_notes WHERE enquiry_id = ? ORDER BY created_at, id');
         $notesQuery->execute([$enquiryId]);
         $notes = implode("\n\n", $notesQuery->fetchAll(PDO::FETCH_COLUMN));
-        $insert = $db->prepare("INSERT INTO bookings (name, phone, email, event_type, hall, event_date, booked_date, guests, message, status, record_type, enquiry_id, source, total_amount, internal_notes, confirmed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', 'booking', ?, ?, ?, ?, CURRENT_TIMESTAMP)");
-        $insert->execute([$enquiry['name'], $enquiry['phone'], $enquiry['email'], $enquiry['event_type'], $enquiry['hall'], $enquiry['event_date'], $enquiry['event_date'], $enquiry['guests'], $enquiry['message'], $enquiryId, $enquiry['source'], $enquiry['total_amount'], $notes ?: $enquiry['internal_notes']]);
+        $insert = $db->prepare("INSERT INTO bookings (name, phone, email, event_type, hall, session, event_date, booked_date, guests, message, status, record_type, enquiry_id, source, total_amount, internal_notes, confirmed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', 'booking', ?, ?, ?, ?, CURRENT_TIMESTAMP)");
+        $insert->execute([$enquiry['name'], $enquiry['phone'], $enquiry['email'], $enquiry['event_type'], $enquiry['hall'], $session, $enquiry['event_date'], $enquiry['event_date'], $enquiry['guests'], $enquiry['message'], $enquiryId, $enquiry['source'], $enquiry['total_amount'], $notes ?: $enquiry['internal_notes']]);
         $bookingId = (int) $db->lastInsertId();
         $update = $db->prepare("UPDATE bookings SET status = 'converted', booked_date = NULL, follow_up_completed_at = COALESCE(follow_up_completed_at, CURRENT_TIMESTAMP) WHERE id = ?");
         $update->execute([$enquiryId]);
@@ -279,7 +285,7 @@ function admin_excel_export(array $rows): never
     header('Content-Disposition: attachment; filename="venue-bookings-' . date('Y-m-d') . '.xls"');
     echo "\xEF\xBB\xBF<table><thead><tr><th>Reference</th><th>Event Date</th><th>Hall</th><th>Guest</th><th>Phone</th><th>Email</th><th>Event</th><th>Guests</th><th>Source</th><th>Total</th><th>Received</th><th>Balance</th><th>Follow-up</th><th>Status</th></tr></thead><tbody>";
     foreach ($rows as $row) {
-        $values = ['VCM-' . str_pad((string) $row['id'], 6, '0', STR_PAD_LEFT), $row['event_date'], ucfirst((string) ($row['hall'] ?? 'big')) . ' Hall', $row['name'], $row['phone'], $row['email'], $row['event_type'], $row['guests'], $row['source'], $row['total_amount'], $row['paid_amount'], max(0, (float) $row['total_amount'] - (float) $row['paid_amount']), $row['follow_up_at'], $row['status']];
+        $values = ['VCM-' . str_pad((string) $row['id'], 6, '0', STR_PAD_LEFT), $row['event_date'], booking_hall_label((string) ($row['hall'] ?? 'big'), (string) ($row['session'] ?? 'full')), $row['name'], $row['phone'], $row['email'], $row['event_type'], $row['guests'], $row['source'], $row['total_amount'], $row['paid_amount'], max(0, (float) $row['total_amount'] - (float) $row['paid_amount']), $row['follow_up_at'], $row['status']];
         echo '<tr>';
         foreach ($values as $value) {
             $cell = (string) $value;
@@ -309,7 +315,7 @@ function admin_pdf_export(array $rows): never
         $guest = admin_text_cut((string) $row['name'], 22);
         $event = admin_text_cut((string) $row['event_type'], 18);
         $payment = number_format((float) $row['paid_amount'], 2) . '/' . number_format((float) $row['total_amount'], 2);
-        $lines[] = sprintf('%-10s %-10s %-7s %-20s %-16s %-9s %-15s %-10s', $ref, $row['event_date'], ucfirst((string) ($row['hall'] ?? 'big')), $guest, $event, ucfirst((string) $row['source']), $payment, ucfirst((string) $row['status']));
+        $lines[] = sprintf('%-10s %-10s %-7s %-20s %-16s %-9s %-15s %-10s', $ref, $row['event_date'], ucfirst((string) ($row['hall'] ?? 'big')) . (['morning' => ' M', 'evening' => ' E'][$row['session'] ?? 'full'] ?? ''), $guest, $event, ucfirst((string) $row['source']), $payment, ucfirst((string) $row['status']));
     }
     if (count($lines) === 3) {
         $lines[] = 'No records matched the active filters.';

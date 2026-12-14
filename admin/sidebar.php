@@ -73,3 +73,4 @@ $sidebarMain = [
     </div>
 </aside>
 <script src="<?= $sidebarPrefix ?>confirm-dialog.js?v=<?= filemtime(__DIR__ . '/confirm-dialog.js') ?>" defer></script>
+<script src="<?= $sidebarPrefix ?>hall-session.js?v=<?= filemtime(__DIR__ . '/hall-session.js') ?>" defer></script>

@@ -4,6 +4,7 @@ declare(strict_types=1);
 // WhatsApp auto-reply in Marathi, Hindi and English: menu, free dates, hall FAQ, a 3-step booking enquiry,
 // and a "shall our team call you?" yes/no whenever the bot does not understand, so guests are never left hanging.
 // Requires booking-store.php, whatsapp-store.php and leads-store.php to be loaded first.
+require_once __DIR__ . '/session-store.php';
 // Button and list ids carry their own data (e.g. "dm:big:2026-12"); only the booking form keeps state.
 
 // Stored in the database and sent to staff in English; shown to guests in their language.
@@ -69,6 +70,10 @@ const WA_BOT_TEXT = [
     'thanks' => ['🙏 You are welcome! Anything else? Choose below or type your question.', '🙏 आपका स्वागत है! और कुछ? नीचे से चुनें या सवाल लिखें।', '🙏 आपले स्वागत आहे! अजून काही? खालीलपैकी निवडा किंवा प्रश्न लिहा.'],
     'date_check' => ["📅 {date}\n🏛️ {bighall}: {big}\n🏠 {smallhall}: {small}\n\nA date is held only after our team confirms the booking.", "📅 {date}\n🏛️ {bighall}: {big}\n🏠 {smallhall}: {small}\n\nटीम की पुष्टि के बाद ही तारीख पक्की होती है।", "📅 {date}\n🏛️ {bighall}: {big}\n🏠 {smallhall}: {small}\n\nटीमने पुष्टी केल्यावरच तारीख निश्चित होते."],
     'is_free' => ['✅ available', '✅ खाली है', '✅ उपलब्ध आहे'],
+    'is_free_morning' => ['✅ morning session available', '✅ सुबह का सेशन खाली है', '✅ सकाळचे सत्र उपलब्ध आहे'],
+    'is_free_evening' => ['✅ evening session available', '✅ शाम का सेशन खाली है', '✅ संध्याकाळचे सत्र उपलब्ध आहे'],
+    'only_morning' => [' (morning session)', ' (सुबह का सेशन)', ' (सकाळचे सत्र)'],
+    'only_evening' => [' (evening session)', ' (शाम का सेशन)', ' (संध्याकाळचे सत्र)'],
     'is_booked' => ['❌ already booked', '❌ बुक है', '❌ बुक आहे'],
     'btn_book_this' => ['📝 Book this date', '📝 यह तारीख बुक करें', '📝 ही तारीख बुक करा'],
     'btn_other_dates' => ['📅 Other dates', '📅 दूसरी तारीखें', '📅 इतर तारखा'],
@@ -365,16 +370,14 @@ function wa_bot_when(string $lang): string
     return wa_bot_t($lang, $hour >= 9 && $hour < 21 ? 'when_soon' : 'when_morning');
 }
 
-/** Free dates of one hall in one month (Y-m), from today on; a date is taken when any row has it as booked_date. */
+/** Free dates of one hall in one month (Y-m), from today on; a Small Hall date with one free session still counts as free. */
 function wa_bot_free_dates(PDO $db, string $hall, string $month): array
 {
     $first = DateTimeImmutable::createFromFormat('!Y-m-d', $month . '-01', new DateTimeZone('Asia/Kolkata'));
     if (!$first) return [];
     $last = $first->modify('last day of this month')->format('Y-m-d');
     $from = max($first->format('Y-m-d'), booking_today());
-    $query = $db->prepare('SELECT booked_date FROM bookings WHERE hall = ? AND booked_date >= ? AND booked_date <= ?');
-    $query->execute([$hall, $from, $last]);
-    $taken = array_flip(array_map('strval', $query->fetchAll(PDO::FETCH_COLUMN)));
+    $taken = array_flip(booking_full_dates($db, $hall, $from, $last));
     $free = [];
     for ($day = new DateTimeImmutable($from); $day->format('Y-m-d') <= $last; $day = $day->modify('+1 day')) {
         if (!isset($taken[$day->format('Y-m-d')])) $free[] = (int) $day->format('j');
@@ -449,6 +452,7 @@ function wa_bot_handle(PDO $db, array $config, array $wa, array $messages): void
     foreach ($messages as $item) {
         try {
             wa_bot_ensure_schema($db);
+            booking_sessions_ensure($db);
             wa_bot_reply($db, $config, $wa, (string) $item['phone'], (string) $item['name'], (array) $item['message']);
         } catch (Throwable $error) {
             error_log('WhatsApp bot: ' . $error->getMessage());
@@ -677,9 +681,8 @@ function wa_bot_start_booking(PDO $db, array $config, array $wa, string $phone, 
         // With the date known, show which hall is still free on it.
         $note = '';
         if (!empty($data['date'])) {
-            $taken = wa_bot_taken($db, (string) $data['date']);
             $note = "\n\n📅 " . wa_bot_date($lang, (string) $data['date']);
-            foreach (['big' => '🏛️', 'small' => '🏠'] as $hall => $icon) $note .= "\n{$icon} " . wa_bot_hall($lang, $hall) . ': ' . wa_bot_t($lang, isset($taken[$hall]) ? 'is_booked' : 'is_free');
+            foreach (['big' => '🏛️', 'small' => '🏠'] as $hall => $icon) $note .= "\n{$icon} " . wa_bot_hall($lang, $hall) . ': ' . wa_bot_hall_status($db, $lang, $hall, (string) $data['date']);
         }
         wa_bot_buttons($db, $wa, $phone, wa_bot_t($lang, 'step2') . $note, ['bh:big' => '🏛️ ' . wa_bot_hall($lang, 'big'), 'bh:small' => '🏠 ' . wa_bot_hall($lang, 'small')]);
         return;
@@ -697,30 +700,35 @@ function wa_bot_start_booking(PDO $db, array $config, array $wa, string $phone, 
 /** A free date becomes an enquiry with a team alert; a taken one asks for another date. */
 function wa_bot_book_date(PDO $db, array $config, array $wa, string $phone, string $name, string $lang, array $data, string $date): void
 {
-    $check = $db->prepare('SELECT 1 FROM bookings WHERE booked_date = ? AND hall = ? LIMIT 1');
-    $check->execute([$date, $data['hall']]);
-    if ($check->fetchColumn()) {
+    $free = booking_free_sessions($db, $date, $data['hall']);
+    if (!$free) {
         wa_bot_save($db, $phone, 'date', $data);
         wa_bot_text($db, $wa, $phone, wa_bot_t($lang, 'booked', ['hall' => wa_bot_hall($lang, $data['hall']), 'date' => wa_bot_date($lang, $date)]));
         return;
     }
     // The date is free: save the enquiry and alert the sales team now; the guest count is asked after, optionally.
-    wa_bot_create_enquiry($db, $config, $wa, $phone, $name, $lang, $data + ['date' => $date]);
+    wa_bot_create_enquiry($db, $config, $wa, $phone, $name, $lang, $data + ['date' => $date, 'session' => $free[0]]);
 }
 
 /** "Is 17 Feb free?" without a booking request: both halls' status for that date. */
 /** Halls already taken on a date: ['big' => 0, ...]. */
 function wa_bot_taken(PDO $db, string $date): array
 {
-    $query = $db->prepare('SELECT hall FROM bookings WHERE booked_date = ?');
-    $query->execute([$date]);
-    return array_flip(array_map('strval', $query->fetchAll(PDO::FETCH_COLUMN)));
+    return array_flip(array_values(array_filter(array_keys(WA_BOT_HALLS), static fn(string $hall): bool => !booking_free_sessions($db, $date, $hall))));
+}
+
+/** "✅ available", "✅ evening session available" or "❌ already booked". */
+function wa_bot_hall_status(PDO $db, string $lang, string $hall, string $date): string
+{
+    $free = booking_free_sessions($db, $date, $hall);
+    if (!$free) return wa_bot_t($lang, 'is_booked');
+    return wa_bot_t($lang, $free[0] === 'full' ? 'is_free' : 'is_free_' . $free[0]);
 }
 
 function wa_bot_date_check(PDO $db, array $wa, string $phone, string $lang, string $date): void
 {
     $taken = wa_bot_taken($db, $date);
-    $status = static fn(string $hall) => wa_bot_t($lang, isset($taken[$hall]) ? 'is_booked' : 'is_free');
+    $status = static fn(string $hall) => wa_bot_hall_status($db, $lang, $hall, $date);
     wa_bot_save($db, $phone, 'menu');
     $body = wa_bot_t($lang, 'date_check', ['date' => wa_bot_date($lang, $date), 'bighall' => wa_bot_hall($lang, 'big'), 'smallhall' => wa_bot_hall($lang, 'small'), 'big' => $status('big'), 'small' => $status('small')]);
     $free = !isset($taken['big']) || !isset($taken['small']);
@@ -748,10 +756,12 @@ function wa_bot_create_enquiry(PDO $db, array $config, array $wa, string $phone,
     $name = $name !== '' ? $name : 'WhatsApp guest';
     $data['guests'] = $data['guests'] ?? null;
     $message = 'Booking request from the WhatsApp assistant (guest language: ' . ['en' => 'English', 'hi' => 'Hindi', 'mr' => 'Marathi'][$lang] . '). The date was free when the guest asked.';
+    $session = $data['session'] ?? 'full';
+    if ($session !== 'full') $message .= ' Only the ' . $session . ' session was free.';
     $db->beginTransaction();
     try {
-        $db->prepare("INSERT INTO bookings (name, phone, email, event_type, hall, event_date, guests, message, status, record_type, source) VALUES (?, ?, '', ?, ?, ?, ?, ?, 'pending', 'enquiry', 'whatsapp')")
-            ->execute([mb_substr($name, 0, 120), $phone, $data['event'], $data['hall'], $data['date'], $data['guests'], $message]);
+        $db->prepare("INSERT INTO bookings (name, phone, email, event_type, hall, session, event_date, guests, message, status, record_type, source) VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, 'pending', 'enquiry', 'whatsapp')")
+            ->execute([mb_substr($name, 0, 120), $phone, $data['event'], $data['hall'], $session, $data['date'], $data['guests'], $message]);
         $id = (int) $db->lastInsertId();
         $db->prepare("INSERT INTO booking_activity (booking_id, action, details) VALUES (?, 'enquiry_created', 'WhatsApp assistant enquiry')")->execute([$id]);
         $db->commit();
@@ -763,7 +773,7 @@ function wa_bot_create_enquiry(PDO $db, array $config, array $wa, string $phone,
     $rows = [];
     foreach (array_keys(WA_BOT_GUESTS) as $count) $rows['bg:' . $count] = wa_bot_guests($lang, $count);
     $event = isset($data['event_i']) ? wa_bot_event($lang, (int) $data['event_i']) : $data['event'];
-    wa_bot_list($db, $wa, $phone, wa_bot_t($lang, 'good_news', ['name' => $name, 'hall' => wa_bot_hall($lang, $data['hall']), 'date' => wa_bot_date($lang, $data['date']), 'event' => $event,
+    wa_bot_list($db, $wa, $phone, wa_bot_t($lang, 'good_news', ['name' => $name, 'hall' => wa_bot_hall($lang, $data['hall']) . ($session === 'full' ? '' : wa_bot_t($lang, 'only_' . $session)), 'date' => wa_bot_date($lang, $data['date']), 'event' => $event,
         'ref' => 'ENQ-' . str_pad((string) $id, 6, '0', STR_PAD_LEFT), 'when' => wa_bot_when($lang)]), wa_bot_t($lang, 'choose_guests'), $rows);
     lead_notify($db, $config, ['id' => $id, 'name' => $name, 'phone' => $phone, 'email' => '', 'event_type' => $data['event'], 'hall' => $data['hall'], 'event_date' => $data['date'], 'guests' => $data['guests'], 'message' => $message, 'source' => 'whatsapp']);
 }

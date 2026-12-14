@@ -13,7 +13,9 @@ function enquiry_schema_ready(PDO $db): bool
     }
     $columns = $db->query("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='bookings' AND COLUMN_NAME IN ('record_type','enquiry_id','hall')")->fetchColumn();
     $tables = $db->query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('enquiry_notes','enquiry_followups')")->fetchColumn();
-    return (int) $columns === 3 && (int) $tables === 2;
+    if ((int) $columns !== 3 || (int) $tables !== 2) return false;
+    booking_sessions_ensure($db);
+    return true;
 }
 
 function enquiry_filters(array $input): array
@@ -106,7 +108,7 @@ function enquiry_excel(array $rows): never
 {
     header('Content-Type: application/vnd.ms-excel; charset=UTF-8'); header('Content-Disposition: attachment; filename="venue-enquiries-' . date('Y-m-d') . '.xls"');
     echo "\xEF\xBB\xBF<table><thead><tr><th>Reference</th><th>Enquiry Date</th><th>Event Date</th><th>Hall</th><th>Name</th><th>Phone</th><th>Email</th><th>Event Type</th><th>Guests</th><th>Source</th><th>Status</th><th>Follow-up</th></tr></thead><tbody>";
-    foreach ($rows as $row) { $values = ['ENQ-' . str_pad((string) $row['id'],6,'0',STR_PAD_LEFT),$row['created_at'],$row['event_date'],ucfirst((string) ($row['hall'] ?? 'big')).' Hall',$row['name'],$row['phone'],$row['email'],$row['event_type'],$row['guests'],$row['source'],$row['status'],$row['latest_followup_at']]; echo '<tr>'; foreach ($values as $value) { $cell=(string)$value; if(preg_match('/^[=+\-@]/u',$cell))$cell="'".$cell; echo '<td>'.htmlspecialchars($cell,ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8').'</td>'; } echo '</tr>'; }
+    foreach ($rows as $row) { $values = ['ENQ-' . str_pad((string) $row['id'],6,'0',STR_PAD_LEFT),$row['created_at'],$row['event_date'],booking_hall_label((string) ($row['hall'] ?? 'big'), (string) ($row['session'] ?? 'full')),$row['name'],$row['phone'],$row['email'],$row['event_type'],$row['guests'],$row['source'],$row['status'],$row['latest_followup_at']]; echo '<tr>'; foreach ($values as $value) { $cell=(string)$value; if(preg_match('/^[=+\-@]/u',$cell))$cell="'".$cell; echo '<td>'.htmlspecialchars($cell,ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8').'</td>'; } echo '</tr>'; }
     echo '</tbody></table>'; exit;
 }
 

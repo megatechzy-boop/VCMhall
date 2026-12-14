@@ -546,3 +546,14 @@ Group: Three more booking WhatsApp templates
 - Each cron message goes at most once per booking (lead_notifications check), so re-runs do not repeat.
 - Local test (mock Graph API): pending template skipped; approved cancel sent; due reminder sent for a part-paid booking, not for a fully paid one; thank-you skipped without a link, sent once with a link, not resent on a second cron run. Message texts checked. Review link saved through the Contact details page.
 - The cron must be set in cPanel (daily): php /home/venutaihall/public_html/server-patch/booking-reminders.php. Not verified on the live server.
+
+---
+Date: 2026-12-14
+Group: Small Hall morning and evening sessions
+Status: verified locally on a copy of the database; pushed to main. Live upload through HestiaCP File Manager.
+
+- New column bookings.session (full / morning / evening, default full) and unique key (booked_date, hall, session) instead of (booked_date, hall). server-patch/session-store.php makes the change by itself on the first admin page, website or bot request. Existing bookings stay full day.
+- Small Hall: one morning plus one evening booking on the same date, or one full day. A full day cannot sit beside a half. Big Hall is always full day.
+- Session choice in Add Booking, Mark Date Unavailable, Change date and the enquiry drawer; shown only for the Small Hall (admin/hall-session.js). Shown in lists, Excel/PDF and the date in guest WhatsApp booking messages.
+- Website calendar and WhatsApp bot: a Small Hall date is taken only when nothing is left. The bot says which session is free. An enquiry for a half-taken date gets the free session.
+- Deploy server-patch/ and admin/ together; admin pages need server-patch/session-store.php.

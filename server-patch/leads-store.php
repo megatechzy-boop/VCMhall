@@ -208,7 +208,7 @@ function lead_booking_whatsapp(PDO $db, array $config, int $bookingId, string $k
         if ($kind === 'thanks' && $reviewUrl === '') { lead_log($db, $bookingId, 'customer', 'whatsapp', $number, 'skipped', 'Template thank_you_review: add the Google review link in Settings > Contact details.'); return false; }
         $name = $booking['name'] ?: 'there';
         $event = $booking['event_type'] ?: 'event';
-        $date = lead_event_date_label($booking['event_date'] ?? null);
+        $date = lead_event_date_label($booking['event_date'] ?? null) . (['morning' => ' (Morning)', 'evening' => ' (Evening)'][$booking['session'] ?? 'full'] ?? '');
         $money = static fn(float $v): string => number_format($v, 0, '.', ',');
         $params = match ($kind) {
             'confirmed' => [$name, $event, $date, booking_reference($bookingId)],

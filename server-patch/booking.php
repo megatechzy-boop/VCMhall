@@ -4,6 +4,7 @@ require __DIR__ . '/booking-store.php';
 require __DIR__ . '/security-store.php';
 require __DIR__ . '/whatsapp-store.php';
 require __DIR__ . '/leads-store.php';
+require_once __DIR__ . '/session-store.php';
 
 header('Content-Type: application/json; charset=UTF-8');
 header('Cache-Control: no-store');
@@ -17,12 +18,11 @@ function booking_response(int $status, array $data): never
 
 try {
     $db = booking_db();
+    booking_sessions_ensure($db);
     if ($_SERVER['REQUEST_METHOD'] === 'GET') {
         $hall = strtolower(trim((string) ($_GET['hall'] ?? 'big')));
         if (!in_array($hall, ['small', 'big'], true)) booking_response(422, ['error' => 'Choose a valid hall.']);
-        $query = $db->prepare('SELECT booked_date FROM bookings WHERE hall = ? AND booked_date >= ? ORDER BY booked_date');
-        $query->execute([$hall, booking_today()]);
-        booking_response(200, ['today' => booking_today(), 'hall' => $hall, 'bookedDates' => $query->fetchAll(PDO::FETCH_COLUMN)]);
+        booking_response(200, ['today' => booking_today(), 'hall' => $hall, 'bookedDates' => booking_full_dates($db, $hall, booking_today())]);
     }
     if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
         header('Allow: GET, POST');
@@ -96,15 +96,14 @@ try {
 
     $db->beginTransaction();
     try {
-        $check = $db->prepare('SELECT 1 FROM bookings WHERE booked_date = ? AND hall = ? LIMIT 1');
-        $check->execute([$row['event_date'], $row['hall']]);
-        if ($check->fetchColumn()) {
+        $freeSessions = booking_free_sessions($db, $row['event_date'], $row['hall']);
+        if (!$freeSessions) {
             $db->rollBack();
             booking_response(409, ['error' => 'This date is already booked. Please choose another date.']);
         }
         $values = [$row['name'], $row['phone'], $row['email'], $row['event_type'], $row['hall'], $row['event_date'], $row['guests'], $stored_message];
         try {
-            $db->prepare('INSERT INTO bookings (name, phone, email, event_type, hall, event_date, guests, message, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')->execute([...$values, $row['source']]);
+            $db->prepare('INSERT INTO bookings (name, phone, email, event_type, hall, event_date, guests, message, source, session) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')->execute([...$values, $row['source'], $freeSessions[0]]);
         } catch (PDOException $error) {
             // Older databases without the source column still accept the enquiry.
             error_log('Enquiry source not saved: ' . $error->getMessage());
