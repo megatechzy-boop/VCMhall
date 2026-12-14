@@ -15,6 +15,11 @@
   const menu = document.getElementById('sidebar'); const menuToggle = document.getElementById('menuToggle');
   menuToggle?.addEventListener('click', () => { const open = menu.classList.toggle('open'); menuToggle.setAttribute('aria-expanded', String(open)); });
   menu?.querySelectorAll('a').forEach((link) => link.addEventListener('click', () => { menu.classList.remove('open'); menuToggle?.setAttribute('aria-expanded', 'false'); }));
+  // These forms are also used on pages without dashboard data (Bookings).
+  const bookingDialog = document.getElementById('bookingDialog'); const blockDialog = document.getElementById('blockDialog');
+  document.querySelector('[data-open-booking]')?.addEventListener('click', () => bookingDialog.showModal()); document.querySelector('[data-open-block]')?.addEventListener('click', () => blockDialog.showModal());
+  document.querySelectorAll('[data-close-dialog]').forEach((button) => button.addEventListener('click', () => button.closest('dialog').close()));
+  [bookingDialog, blockDialog].forEach((dialog) => dialog?.addEventListener('click', (event) => { if (event.target === dialog) dialog.close(); }));
   const dataNode = document.getElementById('dashboardData');
   if (!dataNode) return;
   const data = JSON.parse(dataNode.textContent);
@@ -81,8 +86,4 @@
   document.getElementById('closeDrawer')?.addEventListener('click', closeDrawer); backdrop?.addEventListener('click', closeDrawer);
   document.querySelectorAll('[data-drawer-tab]').forEach((button) => button.addEventListener('click', () => switchDrawerTab(button.dataset.drawerTab)));
   document.addEventListener('keydown', (event) => { if (event.key === 'Escape' && drawer.classList.contains('open')) closeDrawer(); });
-  const bookingDialog = document.getElementById('bookingDialog'); const blockDialog = document.getElementById('blockDialog');
-  document.querySelector('[data-open-booking]')?.addEventListener('click', () => bookingDialog.showModal()); document.querySelector('[data-open-block]')?.addEventListener('click', () => blockDialog.showModal());
-  document.querySelectorAll('[data-close-dialog]').forEach((button) => button.addEventListener('click', () => button.closest('dialog').close()));
-  [bookingDialog, blockDialog].forEach((dialog) => dialog?.addEventListener('click', (event) => { if (event.target === dialog) dialog.close(); }));
 })();

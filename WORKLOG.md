@@ -557,3 +557,4 @@ Status: verified locally on a copy of the database; pushed to main. Live upload 
 - Session choice in Add Booking, Mark Date Unavailable, Change date and the enquiry drawer; shown only for the Small Hall (admin/hall-session.js). Shown in lists, Excel/PDF and the date in guest WhatsApp booking messages.
 - Website calendar and WhatsApp bot: a Small Hall date is taken only when nothing is left. The bot says which session is free. An enquiry for a half-taken date gets the free session.
 - Deploy server-patch/ and admin/ together; admin pages need server-patch/session-store.php.
+- Bookings page: "Add Booking" button. The form now lives in admin/booking-dialog.php, shared with the Dashboard; saving returns to the page it was opened from.
